@@ -328,7 +328,9 @@ class AIStyleBaseModule:
                     faces=people_context.to_dict()["faces"] if people_context else None,
                 )
             except AIImageError as exc:
-                raise RuntimeError(f"{self.label} generation failed: {exc}") from exc
+                # Keep the AIImageError type so API routes can classify the failure;
+                # AIImageError is a RuntimeError, so existing callers are unaffected.
+                raise AIImageError(f"{self.label} generation failed: {exc}") from exc
 
             result_config = {}
             if people_context:

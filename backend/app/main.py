@@ -38,6 +38,7 @@ async def lifespan(app: FastAPI):
     init_db()
     from app.database import SessionLocal
     from app.services.generation.tasks import reset_stuck_tasks_on_startup
+    from app.services.studio.validation import prune_studio_temp_sessions
 
     db = SessionLocal()
     try:
@@ -46,6 +47,14 @@ async def lifespan(app: FastAPI):
         db.rollback()
     finally:
         db.close()
+
+    try:
+        pruned_sessions = prune_studio_temp_sessions(get_settings().data_dir / "temp" / "studio")
+        if pruned_sessions:
+            logger.info("Pruned %d stale Studio scratch session(s)", pruned_sessions)
+    except Exception:
+        logger.exception("Failed to prune Studio scratch sessions")
+
     yield
 
 
@@ -111,6 +120,7 @@ app.add_middleware(SlowAPIMiddleware)
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
+from app.services.generation.config_validation import ConfigValidationError
 from app.services.local_ai import LocalAIConfigurationError
 from app.services.studio.validation import StudioUploadValidationError
 
@@ -125,6 +135,14 @@ async def studio_upload_validation_handler(request: Request, exc: StudioUploadVa
 async def local_ai_configuration_handler(request: Request, exc: LocalAIConfigurationError):
     logger.exception("Local AI configuration error: %s", exc)
     return JSONResponse(status_code=400, content={"detail": "Local AI configuration error"})
+
+
+@app.exception_handler(ConfigValidationError)
+async def config_validation_handler(request: Request, exc: ConfigValidationError):
+    # The message names the offending field and its limits, which is what the UI needs
+    # to let a user correct an effect configuration.
+    logger.warning("Config validation error: %s", exc)
+    return JSONResponse(status_code=400, content={"detail": str(exc)})
 
 
 @app.exception_handler(ValueError)

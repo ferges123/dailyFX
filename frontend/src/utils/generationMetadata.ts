@@ -25,6 +25,10 @@ export function parseGenerationExif(
     : null;
 }
 
+// Mirrors the backend Immich asset id check; Studio local uploads store synthetic
+// 'studio://...' ids that must never be sent to /api/immich/assets/*.
+const IMMICH_ASSET_ID_PATTERN = /^[A-Za-z0-9-]+$/;
+
 export function parseFirstSourceAssetId(
   sourceAssetIds: string | null | undefined,
 ): string | null {
@@ -33,7 +37,8 @@ export function parseFirstSourceAssetId(
   try {
     const parsed: unknown = JSON.parse(sourceAssetIds);
     const first = Array.isArray(parsed) ? parsed[0] : null;
-    return typeof first === 'string' && first.length > 0 ? first : null;
+    if (typeof first !== 'string' || first.length === 0) return null;
+    return IMMICH_ASSET_ID_PATTERN.test(first) ? first : null;
   } catch {
     return null;
   }

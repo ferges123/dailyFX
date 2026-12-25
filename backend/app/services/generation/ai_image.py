@@ -46,6 +46,15 @@ class AIImageError(RuntimeError):
     pass
 
 
+# Providers report missing setup with these phrases; the Studio preview maps them to a
+# 4xx the user can act on in Settings instead of a generic failure.
+AI_CONFIGURATION_ERROR_MARKERS = ("is not configured", "Unsupported AI provider")
+
+
+def is_ai_configuration_error(exc: BaseException) -> bool:
+    return any(marker in str(exc) for marker in AI_CONFIGURATION_ERROR_MARKERS)
+
+
 def _shorten(value: str, limit: int = 500) -> str:
     if len(value) <= limit:
         return value

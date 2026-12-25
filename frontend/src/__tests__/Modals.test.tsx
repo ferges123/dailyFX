@@ -91,6 +91,29 @@ describe('LightboxModal', () => {
     );
   });
 
+  it('does not request an Immich original for a local Studio preview', () => {
+    const mockEntry = {
+      task_id: 'studio-123',
+      title: 'Studio Pencil Sketch',
+      source_asset_ids: JSON.stringify(['studio://6f2a9c/source.jpg']),
+    } as unknown as GenerationHistoryEntry;
+
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <LightboxModal
+          isOpen={true}
+          imageUrl="http://test.com/effect.png"
+          entry={mockEntry}
+          exif={null}
+          onClose={vi.fn()}
+        />
+      </QueryClientProvider>,
+    );
+
+    expect(screen.queryByRole('button', { name: 'Show Original' })).not.toBeInTheDocument();
+    expect(screen.queryByAltText('Original Preview')).not.toBeInTheDocument();
+  });
+
   it('renders image preview and details correctly', () => {
     const onClose = vi.fn();
     const mockEntry = {

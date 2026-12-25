@@ -20,5 +20,20 @@ describe('generation metadata parsing', () => {
     expect(parseGenerationExif('{bad json')).toBeNull();
     expect(parseFirstSourceAssetId('{"id":"asset-1"}')).toBeNull();
     expect(parseFirstSourceAssetId('[42]')).toBeNull();
+    expect(parseFirstSourceAssetId('[]')).toBeNull();
+    expect(parseFirstSourceAssetId('[""]')).toBeNull();
+  });
+
+  it('ignores Studio placeholder ids that Immich cannot resolve', () => {
+    // Local Studio uploads used to store 'studio://<uuid>/source.jpg', which History
+    // then requested from /api/immich/assets, producing 404s for thumbnails and EXIF.
+    expect(parseFirstSourceAssetId('["studio://6f2a9c/source.jpg"]')).toBeNull();
+    expect(parseFirstSourceAssetId('["studio://6f2a9c/source.jpg", "real-asset"]')).toBeNull();
+  });
+
+  it('keeps real Immich asset ids', () => {
+    expect(parseFirstSourceAssetId('["0d9f2c34-1e0a-4c1b-9a7f-6d2b0c4e8a11"]')).toBe(
+      '0d9f2c34-1e0a-4c1b-9a7f-6d2b0c4e8a11',
+    );
   });
 });

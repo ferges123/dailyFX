@@ -61,6 +61,17 @@ def _backup_database(retention_count: int | None = None) -> None:
 def _cleanup_old_results(results_dir: Path) -> None:
     """Run the configured, safe retention policy."""
     try:
+        # Studio scratch uploads are inputs to a finished preview, so they are dropped
+        # even when the user turned the retention policy off.
+        from app.services.studio.validation import prune_studio_temp_sessions
+
+        pruned_sessions = prune_studio_temp_sessions(results_dir.parent / "temp" / "studio")
+        if pruned_sessions:
+            logger.info("Pruned %d stale Studio scratch session(s)", pruned_sessions)
+    except Exception:
+        logger.exception("Studio scratch cleanup failed")
+
+    try:
         from app.services.generation.stream import prune_generation_stream_events
         from app.services.retention import execute_retention
 

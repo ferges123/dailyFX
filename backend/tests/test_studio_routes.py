@@ -133,7 +133,8 @@ def test_studio_preview_creates_history_entry(authenticated_client: TestClient, 
     assert row.generation_type == "pencil_sketch"
     assert row.output_path
     assert Path(row.output_path).exists()
-    assert json.loads(row.source_asset_ids)[0].startswith("studio://")
+    # A local upload has no Immich asset; History must not try to resolve one.
+    assert json.loads(row.source_asset_ids) == []
 
 
 from unittest.mock import AsyncMock, patch
@@ -392,3 +393,26 @@ def test_studio_preview_immich_rejects_unsupported_effect(authenticated_client: 
 
     assert response.status_code == 400
     assert "not supported" in response.json()["detail"].lower()
+
+
+def test_studio_local_preview_does_not_reach_immich_integrations(
+    authenticated_client: TestClient,
+    db_session,
+) -> None:
+    from app.models.asset_usage import AssetUsageModel
+    from app.services.generation.asset_usage import backfill_asset_usage
+
+    response = authenticated_client.post(
+        "/api/studio/preview",
+        files={"file": ("sample.jpg", jpeg_upload_bytes(), "image/jpeg")},
+        data={"effect_id": "pencil_sketch", "config": "{}"},
+    )
+
+    assert response.status_code == 200
+    row = db_session.query(GenerationHistoryModel).filter_by(task_id=response.json()["task_id"]).one()
+    assert row.source_asset_ids == "[]"
+
+    backfill_asset_usage(db_session)
+
+    assert db_session.query(AssetUsageModel).filter(AssetUsageModel.task_id == row.task_id).all() == []
+    assert db_session.query(AssetUsageModel).filter(AssetUsageModel.asset_id.like("studio://%")).all() == []

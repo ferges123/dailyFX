@@ -1,6 +1,7 @@
 import json
 import logging
 import uuid
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
@@ -15,20 +16,28 @@ from app.models.effect_statistics_log import EffectStatisticsLogModel
 from app.models.generation_history import GenerationHistoryModel
 from app.schemas.generation import GenerationModuleResponse
 from app.security import require_auth
+from app.services.generation.ai_budget import AIUsageLimitExceededError
 from app.services.generation.ai_effects import get_seed_hidden_map
-from app.services.generation.ai_vision import analyze_image
+from app.services.generation.ai_image import AIImageError, is_ai_configuration_error
+from app.services.generation.ai_vision import AIVisionError, analyze_image
 from app.services.generation.modules import LOCAL_MODULE_GROUPS, MODULES
 from app.services.generation.stream import record_history_snapshot
 from app.services.immich import build_immich_client, get_or_create_settings
+from app.services.local_ai import LocalAIConfigurationError
+from app.services.studio.execution import run_module as run_module_off_loop
 from app.services.studio.local_asset import StudioLocalAssetClient, build_studio_asset
 from app.services.studio.validation import (
     create_studio_session_dir,
+    read_studio_upload,
+    remove_studio_session_dir,
     validate_studio_image_upload,
 )
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/studio", tags=["studio"])
+
+STUDIO_ERROR_DETAIL_LIMIT = 240
 
 
 class StudioAssetSummary:
@@ -135,6 +144,41 @@ class StudioImmichPreviewRequest(BaseModel):
     prompt_enrichment_enabled: bool = False
 
 
+def _studio_error_detail(message: str) -> str:
+    collapsed = " ".join(message.split())
+    if len(collapsed) > STUDIO_ERROR_DETAIL_LIMIT:
+        return collapsed[: STUDIO_ERROR_DETAIL_LIMIT - 3].rstrip() + "..."
+    return collapsed
+
+
+def _studio_http_error(exc: Exception, *, effect_id: str, stage: str) -> HTTPException:
+    """Classify a preview failure so the Studio UI can explain what to do next."""
+    detail = _studio_error_detail(str(exc)) or "Studio preview failed"
+
+    if isinstance(exc, AIUsageLimitExceededError):
+        logger.warning("Studio %s hit the AI usage limit for effect %s: %s", stage, effect_id, exc)
+        return HTTPException(status_code=429, detail=detail)
+
+    if isinstance(exc, LocalAIConfigurationError) or (
+        isinstance(exc, (AIImageError, AIVisionError)) and is_ai_configuration_error(exc)
+    ):
+        logger.warning("Studio %s blocked by AI configuration for effect %s: %s", stage, effect_id, exc)
+        return HTTPException(status_code=409, detail=detail)
+
+    if isinstance(exc, (AIImageError, AIVisionError)):
+        logger.exception("Studio %s failed for effect %s: %s", stage, effect_id, exc)
+        return HTTPException(status_code=502, detail=detail)
+
+    logger.exception("Studio preview failed for effect %s: %s", effect_id, exc)
+    return HTTPException(status_code=500, detail="Studio preview failed")
+
+
+def _discard_studio_output(output_path: Path) -> None:
+    """Remove a rendered file whose history row never landed."""
+    for path in (output_path, output_path.with_suffix(output_path.suffix + ".thumb_400.jpg")):
+        path.unlink(missing_ok=True)
+
+
 async def _execute_studio_preview(
     *,
     db: Session,
@@ -173,12 +217,11 @@ async def _execute_studio_preview(
     settings.ai_prompt_enrichment = prompt_enrichment_enabled and effect_id.startswith("ai_")
 
     try:
-        result = await module.run([asset_summary], module_config, client, settings)
+        result = await run_module_off_loop(module, [asset_summary], module_config, client, settings)
     except HTTPException:
         raise
     except Exception as exc:
-        logger.exception("Studio preview failed for effect %s: %s", effect_id, exc)
-        raise HTTPException(status_code=500, detail="Studio preview failed") from exc
+        raise _studio_http_error(exc, effect_id=effect_id, stage="generation") from exc
     finally:
         settings.ai_prompt_enrichment = original_prompt_enrichment
 
@@ -188,36 +231,46 @@ async def _execute_studio_preview(
     output_path = output_dir / f"{task_id}.png"
     output_path.write_bytes(result.image_bytes)
 
-    vision_result = None
-    if ai_vision_enabled:
-        vision_result = await analyze_image(settings, result.image_bytes)
+    try:
+        vision_result = None
+        if ai_vision_enabled:
+            try:
+                vision_result = await analyze_image(settings, result.image_bytes)
+            except HTTPException:
+                raise
+            except Exception as exc:
+                raise _studio_http_error(exc, effect_id=effect_id, stage="vision") from exc
 
-    title = vision_result.title if vision_result else result.title
-    summary = vision_result.summary if vision_result else result.summary
-    tags = vision_result.tags if vision_result else []
-    total_token_count = vision_result.token_count if vision_result else None
-    provider = vision_result.provider if vision_result and vision_result.provider else result.provider
-    model = vision_result.model if vision_result and vision_result.model else result.model
+        title = vision_result.title if vision_result else result.title
+        summary = vision_result.summary if vision_result else result.summary
+        tags = vision_result.tags if vision_result else []
+        total_token_count = vision_result.token_count if vision_result else None
+        provider = vision_result.provider if vision_result and vision_result.provider else result.provider
+        model = vision_result.model if vision_result and vision_result.model else result.model
 
-    row = GenerationHistoryModel(
-        task_id=task_id,
-        generation_type=result.generation_type or effect_id,
-        status="PENDING_REVIEW",
-        title=title,
-        summary=summary,
-        source_asset_ids=json.dumps(source_asset_ids),
-        output_path=str(output_path),
-        image_url=f"/api/generation/history/{task_id}/image",
-        provider=provider,
-        model=model,
-        total_token_count=total_token_count,
-        config_json=json.dumps(result.config or module_config),
-        tags_json=json.dumps(tags),
-    )
-    db.add(row)
-    db.add(EffectStatisticsLogModel(effect_id=row.generation_type, task_id=task_id))
-    db.commit()
-    db.refresh(row)
+        row = GenerationHistoryModel(
+            task_id=task_id,
+            generation_type=result.generation_type or effect_id,
+            status="PENDING_REVIEW",
+            title=title,
+            summary=summary,
+            source_asset_ids=json.dumps(source_asset_ids),
+            output_path=str(output_path),
+            image_url=f"/api/generation/history/{task_id}/image",
+            provider=provider,
+            model=model,
+            total_token_count=total_token_count,
+            config_json=json.dumps(result.config or module_config),
+            tags_json=json.dumps(tags),
+        )
+        db.add(row)
+        db.add(EffectStatisticsLogModel(effect_id=row.generation_type, task_id=task_id))
+        db.commit()
+        db.refresh(row)
+    except Exception:
+        _discard_studio_output(output_path)
+        raise
+
     record_history_snapshot(db, row)
 
     return {
@@ -246,7 +299,7 @@ async def create_studio_preview(
     ai_vision = _parse_bool_form(ai_vision_enabled)
     prompt_enrichment = _parse_bool_form(prompt_enrichment_enabled)
 
-    content = await file.read()
+    content = await read_studio_upload(file)
     validated = validate_studio_image_upload(
         filename=file.filename or "upload",
         content_type=file.content_type,
@@ -255,33 +308,37 @@ async def create_studio_preview(
 
     temp_root = get_settings().data_dir / "temp" / "studio"
     session_id, session_dir = create_studio_session_dir(temp_root)
-    source_path = session_dir / f"source{validated.extension}"
-    source_path.write_bytes(content)
+    try:
+        source_path = session_dir / f"source{validated.extension}"
+        source_path.write_bytes(content)
 
-    asset = build_studio_asset(
-        session_id=session_id,
-        path=source_path,
-        original_file_name=file.filename or source_path.name,
-        mime_type=validated.mime_type,
-    )
-    asset_summary = StudioAssetSummary(
-        id=asset.id,
-        original_file_name=asset.original_file_name,
-        created_at=asset.created_at,
-        mime_type=asset.mime_type,
-    )
-    local_client = StudioLocalAssetClient(temp_root=temp_root, assets={asset.id: asset})
+        asset = build_studio_asset(
+            session_id=session_id,
+            path=source_path,
+            original_file_name=file.filename or source_path.name,
+            mime_type=validated.mime_type,
+        )
+        asset_summary = StudioAssetSummary(
+            id=asset.id,
+            original_file_name=asset.original_file_name,
+            created_at=asset.created_at,
+            mime_type=asset.mime_type,
+        )
+        local_client = StudioLocalAssetClient(temp_root=temp_root, assets={asset.id: asset})
 
-    return await _execute_studio_preview(
-        db=db,
-        effect_id=effect_id,
-        parsed_config=parsed_config,
-        ai_vision_enabled=ai_vision,
-        prompt_enrichment_enabled=prompt_enrichment,
-        asset_summary=asset_summary,
-        client=local_client,
-        source_asset_ids=[asset.id],
-    )
+        return await _execute_studio_preview(
+            db=db,
+            effect_id=effect_id,
+            parsed_config=parsed_config,
+            ai_vision_enabled=ai_vision,
+            prompt_enrichment_enabled=prompt_enrichment,
+            asset_summary=asset_summary,
+            client=local_client,
+            # A local upload has no Immich asset, so nothing downstream may resolve it.
+            source_asset_ids=[],
+        )
+    finally:
+        remove_studio_session_dir(temp_root=temp_root, session_dir=session_dir)
 
 
 @router.post("/preview/immich")

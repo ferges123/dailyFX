@@ -150,15 +150,14 @@ def test_preset_api_validation(authenticated_client, db_session):
         "/api/presets/effects", json={"name": "Test Invalid Preset", "groups": {"unknown_module": {"enabled": True}}}
     )
     assert response.status_code == 400
-    assert response.status_code == 400
-    assert "Invalid request value" in response.json()["detail"]
+    assert "Unknown generation module 'unknown_module'" in response.json()["detail"]
 
     # Test POST /api/presets/effects reject invalid weight
     response = authenticated_client.post(
         "/api/presets/effects", json={"name": "Test Invalid Weight Preset", "groups": {"bokeh_blur": {"weight": -5}}}
     )
     assert response.status_code == 400
-    assert "Invalid request value" in response.json()["detail"]
+    assert "Weight for module 'bokeh_blur' must be >= 0" in response.json()["detail"]
 
     # Test POST /api/presets/effects success
     response = authenticated_client.post(
@@ -177,7 +176,7 @@ def test_preset_api_validation(authenticated_client, db_session):
         json={"name": "Test Valid Preset", "groups": {"bokeh_blur": {"config": {"focus_area": "invalid_val"}}}},
     )
     assert response.status_code == 400
-    assert "Invalid request value" in response.json()["detail"]
+    assert "'focus_area' contains invalid value(s)" in response.json()["detail"]
 
 
 def test_studio_api_validation(authenticated_client):
@@ -200,7 +199,7 @@ def test_studio_api_validation(authenticated_client):
         },
     )
     assert response.status_code == 400
-    assert "Invalid request value" in response.json()["detail"]
+    assert "'blur_strength' must be >= 5" in response.json()["detail"]
 
 
 def test_immich_people_stats_concurrency_default():
