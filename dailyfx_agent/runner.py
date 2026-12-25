@@ -263,6 +263,10 @@ def main(argv: list[str] | None = None) -> int:
     status_data["model"] = args.model
     _validate_command_templates(args)
 
+    command_exit = _handle_command_mode(args)
+    if command_exit is not None:
+        return command_exit
+
     model_exit = _validate_model(args)
     if model_exit is not None:
         return model_exit
@@ -271,10 +275,6 @@ def main(argv: list[str] | None = None) -> int:
     manifest_path = Path(args.manifest_path) if args.manifest_path else Path("data") / f"dailyfx-run-{uuid.uuid4().hex[:8]}.json"
     shared_manifest_path = manifest_path
     backend_command = _build_backend_command(args)
-
-    command_exit = _handle_command_mode(args)
-    if command_exit is not None:
-        return command_exit
 
     if args.schedule_id is None or args.target is None:
         sys.stderr.write("schedule-id and target are required unless --list-schedules is used\n")

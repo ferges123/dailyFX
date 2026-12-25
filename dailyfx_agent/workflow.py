@@ -324,6 +324,13 @@ def _handle_command_mode(args: argparse.Namespace) -> int | None:
     return None
 
 
+def _model_is_available(model: str, available_models: list[str]) -> bool:
+    wanted = model.strip().lower()
+    return any(
+        str(available).strip().lower() == wanted for available in available_models
+    )
+
+
 def _validate_model(args: argparse.Namespace) -> int | None:
     if not args.model:
         return None
@@ -332,7 +339,7 @@ def _validate_model(args: argparse.Namespace) -> int | None:
         return 1
     if args.target == "agy":
         available_models = runner._get_agy_models()
-        if available_models and args.model not in available_models:
+        if available_models and not _model_is_available(args.model, available_models):
             sys.stderr.write(
                 f"Error: Model '{args.model}' is not available for target 'agy'.\n"
                 f"Available models: {', '.join(available_models)}\n"
@@ -340,7 +347,7 @@ def _validate_model(args: argparse.Namespace) -> int | None:
             return 1
     elif args.target == "codex":
         available_models = runner._get_codex_models()
-        if available_models and args.model not in available_models:
+        if available_models and not _model_is_available(args.model, available_models):
             sys.stderr.write(
                 f"Error: Model '{args.model}' is not available for target 'codex'.\n"
                 f"Available models: {', '.join(available_models)}\n"

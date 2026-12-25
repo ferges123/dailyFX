@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import queue
+import re
 import subprocess
 import sys
 import threading
@@ -15,6 +16,31 @@ def _print_model_list_header(target: str) -> None:
     print(f"{target} models:")
 
 
+_AGY_KNOWN_REASONING = {"low", "medium", "high", "xhigh", "minimal", "standard"}
+
+
+def _split_agy_effort_suffix(text: str) -> tuple[str, str | None]:
+    if text.endswith(")") and "(" in text:
+        open_index = text.rfind("(")
+        candidate = text[open_index + 1 : -1].strip()
+        if candidate and all(
+            token.strip().lower() in _AGY_KNOWN_REASONING
+            for token in candidate.split(",")
+        ):
+            return text[:open_index].strip(), candidate
+    return text, None
+
+
+def _split_agy_model_columns(text: str) -> tuple[str, str | None]:
+    if "\t" in text:
+        columns = [column.strip() for column in text.split("\t")]
+        return columns[0], " ".join(column for column in columns[1:] if column) or None
+    parts = re.split(r"\s{2,}", text, maxsplit=1)
+    if len(parts) == 2 and parts[1].strip():
+        return parts[0].strip(), parts[1].strip()
+    return text, None
+
+
 def _parse_agy_model_line(line: str) -> dict[str, str] | None:
     text = line.strip()
     if not text:
@@ -22,25 +48,17 @@ def _parse_agy_model_line(line: str) -> dict[str, str] | None:
     if text.lower().startswith("usage:") or text.lower().startswith("flags"):
         return None
 
-    reasoning = "-"
-    name = text
-    if text.endswith(")") and "(" in text:
-        open_index = text.rfind("(")
-        candidate_reasoning = text[open_index + 1 : -1].strip()
-        known_reasoning = {"low", "medium", "high", "xhigh", "minimal", "standard"}
-        if candidate_reasoning and all(
-            token.strip().lower() in known_reasoning
-            for token in candidate_reasoning.split(",")
-        ):
-            reasoning = candidate_reasoning
-            name = text[:open_index].strip()
+    model_id, display_name = _split_agy_model_columns(text)
+    model_id, id_reasoning = _split_agy_effort_suffix(model_id)
+    display_name, display_reasoning = _split_agy_effort_suffix(display_name or "")
+    reasoning = display_reasoning or id_reasoning or "-"
 
-    if not name:
+    if not model_id:
         return None
 
     return {
-        "id": name,
-        "name": name,
+        "id": model_id,
+        "name": display_name or model_id,
         "reasoning": reasoning,
         "default": "-",
     }
@@ -259,7 +277,7 @@ def _list_agy_models(timeout: int = 30) -> int:
         print("No models found")
         return 0
     print(
-        "Note: agy does not expose a separate model id/default flag in this build; ID shows the selectable label."
+        "Note: pass the ID column to --model; agy does not report a default model in this build."
     )
     _print_table(
         rows,

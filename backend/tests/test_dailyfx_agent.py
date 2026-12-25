@@ -513,6 +513,177 @@ def test_list_agy_models_renders_table(monkeypatch, capsys):
     assert "Medium" in output
 
 
+AGY_TABBED_MODEL_OUTPUT = (
+    "gemini-helium-high\tGemini Helium (High)\n"
+    "gemini-helium-xhigh\tGemini Helium (XHigh)\n"
+    "gemini-helium-medium\tGemini Helium (Medium)\n"
+    "gemini-helium-low\tGemini Helium (Low)\n"
+    "gemini-4-hydrogen-high\tGemini Hydrogen (High)\n"
+    "gemini-4-hydrogen-xhigh\tGemini Hydrogen (XHigh)\n"
+    "gemini-4-hydrogen-medium\tGemini Hydrogen (Medium)\n"
+    "gemini-4-hydrogen-low\tGemini Hydrogen (Low)\n"
+)
+
+AGY_REAL_MODEL_IDS = [
+    "gemini-helium-high",
+    "gemini-helium-xhigh",
+    "gemini-helium-medium",
+    "gemini-helium-low",
+    "gemini-4-hydrogen-high",
+    "gemini-4-hydrogen-xhigh",
+    "gemini-4-hydrogen-medium",
+    "gemini-4-hydrogen-low",
+]
+
+
+def _fake_agy_cli_run(output: str = AGY_TABBED_MODEL_OUTPUT):
+    def fake_run(command, **kwargs):
+        if command[:2] == ["agy", "models"]:
+            return CompletedProcess(command, 0, stdout=output, stderr="")
+        return CompletedProcess(command, 0, stdout="", stderr="")
+
+    return fake_run
+
+
+def test_parse_agy_model_line_splits_id_from_description_on_tab():
+    from dailyfx_agent import models as agent_models
+
+    parsed = agent_models._parse_agy_model_line("gemini-helium-medium\tGemini Helium (Medium)")
+
+    assert parsed == {
+        "id": "gemini-helium-medium",
+        "name": "Gemini Helium",
+        "reasoning": "Medium",
+        "default": "-",
+    }
+
+
+def test_parse_agy_model_line_still_handles_single_column_output():
+    from dailyfx_agent import models as agent_models
+
+    parsed = agent_models._parse_agy_model_line("Gemini 3.5 Flash (Medium)")
+
+    assert parsed["id"] == "Gemini 3.5 Flash"
+    assert parsed["name"] == "Gemini 3.5 Flash"
+    assert parsed["reasoning"] == "Medium"
+    assert agent_models._parse_agy_model_line("gpt-5.5")["id"] == "gpt-5.5"
+    assert agent_models._parse_agy_model_line("Usage: agy [flags]") is None
+
+
+def test_get_agy_models_returns_plain_ids_from_tabbed_catalog(monkeypatch):
+    from dailyfx_agent import models as agent_models
+
+    monkeypatch.setattr(agent_models, "is_testing", lambda: False)
+    monkeypatch.setattr(subprocess, "run", _fake_agy_cli_run())
+
+    ids = agent_models._get_agy_models()
+
+    assert ids == AGY_REAL_MODEL_IDS
+    assert not any("\t" in model_id or " " in model_id for model_id in ids)
+
+
+def test_list_agy_models_table_separates_id_and_name_columns(monkeypatch, capsys):
+    monkeypatch.setattr(subprocess, "run", _fake_agy_cli_run())
+
+    exit_code = dailyfx_agent._list_agy_models()
+    output = capsys.readouterr().out
+
+    assert exit_code == 0
+    assert "gemini-helium-medium" in output
+    assert "Gemini Helium" in output
+    assert "\t" not in output
+    assert "does not expose a separate model id" not in output
+
+
+def test_model_validation_accepts_real_agy_model_ids(monkeypatch, capsys, tmp_path):
+    from dailyfx_agent import models as agent_models
+
+    monkeypatch.setattr(agent_models, "is_testing", lambda: False)
+    monkeypatch.setattr(subprocess, "run", _fake_agy_cli_run())
+
+    for model_id in ("gemini-helium-medium", "gemini-helium-high"):
+        exit_code = dailyfx_agent.main(
+            [
+                "--schedule-id",
+                "1",
+                "--target",
+                "agy",
+                "--model",
+                model_id,
+                "--project-dir",
+                str(tmp_path),
+                "--dry-run",
+            ]
+        )
+        captured = capsys.readouterr()
+        assert exit_code == 0, captured.err
+        assert "is not available" not in captured.err
+        assert f"--model {model_id}" in captured.out
+
+
+def test_model_validation_still_rejects_unknown_agy_model(monkeypatch, capsys, tmp_path):
+    from dailyfx_agent import models as agent_models
+
+    monkeypatch.setattr(agent_models, "is_testing", lambda: False)
+    monkeypatch.setattr(subprocess, "run", _fake_agy_cli_run())
+
+    exit_code = dailyfx_agent.main(
+        [
+            "--schedule-id",
+            "1",
+            "--target",
+            "agy",
+            "--model",
+            "gemini-4-helium-medium",
+            "--project-dir",
+            str(tmp_path),
+            "--dry-run",
+        ]
+    )
+    captured = capsys.readouterr()
+
+    assert exit_code == 1
+    assert "Error: Model 'gemini-4-helium-medium' is not available for target 'agy'." in captured.err
+    assert "gemini-helium-medium" in captured.err
+
+
+def test_list_models_bypasses_model_validation(monkeypatch, capsys):
+    from dailyfx_agent import runner as agent_runner
+
+    calls = {"validate": 0, "list": 0}
+
+    def fake_get_agy_models(*args, **kwargs):
+        calls["validate"] += 1
+        return AGY_REAL_MODEL_IDS
+
+    def fake_list_agy_models(*args, **kwargs):
+        calls["list"] += 1
+        return 0
+
+    monkeypatch.setattr(agent_runner, "_get_agy_models", fake_get_agy_models)
+    monkeypatch.setattr(agent_runner, "_list_agy_models", fake_list_agy_models)
+
+    for model_id in ("gemini-helium-medium", "gemini-4-helium-medium"):
+        exit_code = dailyfx_agent.main(["--list-models", "--target", "agy", "--model", model_id])
+        captured = capsys.readouterr()
+        assert exit_code == 0, captured.err
+        assert "agy models:" in captured.out
+        assert "is not available" not in captured.err
+
+    assert calls["list"] == 2
+    assert calls["validate"] == 0
+
+
+def test_model_validation_matches_ids_case_insensitively():
+    from dailyfx_agent import workflow as agent_workflow
+
+    available = ["gemini-helium-medium", "gemini-4-hydrogen-high"]
+
+    assert agent_workflow._model_is_available("Gemini-Helium-Medium", available) is True
+    assert agent_workflow._model_is_available(" gemini-helium-medium ", available) is True
+    assert agent_workflow._model_is_available("gemini-4-helium-medium", available) is False
+
+
 def test_list_codex_models_renders_table(monkeypatch, capsys):
     class FakePopen:
         def __init__(self, *args, **kwargs):
