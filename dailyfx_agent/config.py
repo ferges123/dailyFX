@@ -8,6 +8,11 @@ LOCKS_DIR = Path("data") / "locks"
 AGENT_QUEUE_DIR = Path("data") / "agent-queues"
 _RECOVERY_DIR_BUFFER_SECONDS = 300.0
 _RECOVERY_FILE_BUFFER_SECONDS = 10.0
+# Bounded target retry: one attempt per entry plus the initial run, with growing delay.
+_TARGET_RETRY_DELAYS_SECONDS = (15.0, 45.0)
+# A retry only starts when the remaining task budget can still fit the delay plus this much run time.
+_TARGET_RETRY_MIN_REMAINING_SECONDS = 60.0
+_TARGET_ERROR_DETAIL_MAX_CHARS = 300
 _DAEMON_STARTUP_TIMEOUT = 10.0
 IS_TESTING = "pytest" in sys.modules or "py.test" in sys.modules
 

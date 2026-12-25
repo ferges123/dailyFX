@@ -249,6 +249,7 @@ def main(argv: list[str] | None = None) -> int:
         "stage": "prepare", "manifest_path": None, "source_image_path": None,
         "output_path": None, "target_log_path": None, "recovery_attempted": False,
         "recovered_from": None, "artifact_dir": None, "output_image": None, "error": None,
+        "target_attempts": 0, "provider_error": None,
     }
 
     effective_argv = sys.argv[1:] if argv is None else argv

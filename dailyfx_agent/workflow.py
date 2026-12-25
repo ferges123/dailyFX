@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import itertools
 import json
 import re
@@ -12,6 +14,112 @@ import uuid
 from pathlib import Path
 
 import dailyfx_agent.runner as runner
+from dailyfx_agent.config import (
+    _TARGET_ERROR_DETAIL_MAX_CHARS,
+    _TARGET_RETRY_DELAYS_SECONDS,
+    _TARGET_RETRY_MIN_REMAINING_SECONDS,
+)
+
+
+class TargetProviderError(RuntimeError):
+    """The image provider reported a failure and produced no image for this task."""
+
+
+# Fields that describe one task result. They must never leak into the next
+# task processed by the same process (queue drain, --repeat, daemon child).
+_ITERATION_STATUS_DEFAULTS: dict[str, object] = {
+    "task_id": "",
+    "stage": "prepare",
+    "manifest_path": None,
+    "source_image_path": None,
+    "output_path": None,
+    "target_log_path": None,
+    "target_attempts": 0,
+    "provider_error": None,
+    "recovery_attempted": False,
+    "recovered_from": None,
+    "artifact_dir": None,
+    "output_image": None,
+    "error": None,
+}
+
+_ERROR_HINT_RE = re.compile(
+    r"(?i)\b(error|errors|failed|failure|fails|unable|unavailable|exception|refused|denied|exceeded|50[234])\b"
+    r"|(?:błąd|bledu|niepowodzen|niedostępn|brak)"
+)
+_TRANSIENT_PROVIDER_RE = re.compile(
+    r"(?i)(\bhttp[/\s-]*50[234]\b"
+    r"|\b50[234]\s+(?:unavailable|bad\s+gateway|gateway\s+timeout)"
+    r"|no capacity available"
+    r"|capacity (?:is )?(?:unavailable|exhausted|full)"
+    r"|(?:service|server|model|provider)[^.\n]{0,30}?(?:temporarily )?unavailable"
+    r"|(?:service|provider) (?:is )?(?:overloaded|busy)"
+    r"|try again later"
+    r"|retry after"
+    r"|brak pojemno"
+    r"|tymczasowo niedost)"
+)
+_PERMANENT_PROVIDER_RE = re.compile(
+    r"(?i)(\bhttp[/\s-]*4[0-9][0-9]\b"
+    r"|unauthorized|authentication (?:failed|error)|invalid (?:api[_ -]?key|credentials)"
+    r"|permission denied|not authorized|access denied"
+    r"|quota exceeded|insufficient (?:quota|funds|credit)|billing|payment required"
+    r"|model [^.\n]{0,25}(?:not found|unsupported|not available|disabled)"
+    r"|content (?:policy|filter)|safety (?:settings|violation)|blocked by"
+    r"|(?:invalid|bad) request)"
+)
+_SECRET_RE = re.compile(
+    r"(?i)(sk-[A-Za-z0-9_\-]{4,}|AIza[A-Za-z0-9_\-]{4,}|gh[pousr]_[A-Za-z0-9]{4,}"
+    r"|bearer\s+[A-Za-z0-9._\-]{4,}|api[_ -]?key[\"']?\s*[:=]\s*[^\s,]+)"
+)
+
+
+def _reset_iteration_status(status_data: dict[str, object]) -> None:
+    for key, value in _ITERATION_STATUS_DEFAULTS.items():
+        status_data[key] = value
+
+
+def _safe_provider_detail(line: str) -> str:
+    detail = _SECRET_RE.sub("[redacted]", line).strip()
+    if len(detail) > _TARGET_ERROR_DETAIL_MAX_CHARS:
+        detail = detail[: _TARGET_ERROR_DETAIL_MAX_CHARS - 1].rstrip() + "…"
+    return detail
+
+
+def _provider_failure(text: str) -> tuple[str, bool] | None:
+    """Classify a provider failure visible in the target transcript.
+
+    Returns ``(safe detail, permanent)`` or ``None`` when no provider error is reported.
+    """
+    transient: str | None = None
+    for raw_line in (text or "").splitlines():
+        line = re.sub(r"\s+", " ", raw_line.strip().strip("`*_# >")).strip()
+        if len(line) < 8 or not _ERROR_HINT_RE.search(line):
+            continue
+        if _PERMANENT_PROVIDER_RE.search(line):
+            return (_safe_provider_detail(line), True)
+        if transient is None and _TRANSIENT_PROVIDER_RE.search(line):
+            transient = _safe_provider_detail(line)
+    return (transient, False) if transient is not None else None
+
+
+def _retry_allowed(deadline: float | None, delay: float, now: float) -> bool:
+    if deadline is None:
+        return True
+    return (deadline - now - delay) >= _TARGET_RETRY_MIN_REMAINING_SECONDS
+
+
+def _matching_target_image(target: str, target_start_time: float, task_id: str) -> Path | None:
+    """Task-id matching image already written by the target, checked without stderr noise."""
+    finder = runner._find_latest_codex_image if target == "codex" else runner._find_latest_agy_image
+    with contextlib.redirect_stderr(io.StringIO()):
+        return finder(target_start_time, task_id=task_id, notes_to_stderr=True, strict=True)
+
+
+def _attempt_timeout(timeout: int | None, deadline: float | None, now: float) -> int | None:
+    if timeout is None or deadline is None:
+        return timeout
+    return max(10, min(timeout, int(deadline - now)))
 
 
 def _recover_target_output(
@@ -24,6 +132,8 @@ def _recover_target_output(
     status_data: dict[str, object],
     notes_to_stderr: bool,
     strict_recovery: bool,
+    provider_error: str | None = None,
+    attempts: int = 1,
 ) -> dict[str, object]:
     if output_file.exists():
         return manifest
@@ -48,6 +158,12 @@ def _recover_target_output(
         )
 
     if generated_image is None:
+        if provider_error:
+            raise TargetProviderError(
+                f"Target tool '{target}' reported a provider error and produced no image for task "
+                f"'{task_id}' after {attempts} attempt(s): {provider_error}. "
+                "No recovery applied because no image matches this task_id."
+            )
         raise RuntimeError(missing_message)
 
     output_file.parent.mkdir(parents=True, exist_ok=True)
@@ -317,6 +433,23 @@ def _handle_dry_run(args: argparse.Namespace, manifest_path: Path, shared_manife
     return 0
 
 
+def _retry_delay(
+    failure: tuple[str, bool] | None,
+    attempts: int,
+    deadline: float | None,
+    result_exists: bool,
+) -> float | None:
+    """Delay before the next target attempt, or None when a retry must not happen."""
+    if result_exists or failure is None or failure[1]:
+        return None
+    if attempts > len(_TARGET_RETRY_DELAYS_SECONDS):
+        return None
+    delay = _TARGET_RETRY_DELAYS_SECONDS[attempts - 1]
+    if not _retry_allowed(deadline, delay, time.time()):
+        return None
+    return delay
+
+
 def _run_workflow_iteration(
     args: argparse.Namespace,
     backend_command: list[str],
@@ -325,6 +458,8 @@ def _run_workflow_iteration(
     shared_manifest_path: Path,
     status_data: dict[str, object],
 ) -> int:
+    _reset_iteration_status(status_data)
+
     # 1. PREPARE STAGE
     status_data["stage"] = "prepare" if args.target != "schedule" else "generate"
     if args.target == "schedule" and not args.json_status:
@@ -426,25 +561,60 @@ def _run_workflow_iteration(
         codex_template=args.codex_command_template,
     )
 
+    output_file = Path(output_path)
+    if not output_file.is_absolute():
+        output_file = project_dir / output_file
+
     target_start_time = time.time()
+    deadline = target_start_time + args.timeout if args.timeout else None
+    provider_error: str | None = None
+    attempts = 0
 
     # 3. TARGET RUN STAGE
     status_data["stage"] = "target run"
     try:
-        target_run, target_log_path = runner._run_target_with_spinner(
-            target_command, prompt=augmented_prompt,
-            task_id=task_id, labels=trace_labels,
-            timeout=args.timeout, daemon_mode=args.daemon,
-        )
-        status_data["target_log_path"] = str(Path(target_log_path).resolve()) if target_log_path else None
-        if target_log_path:
-            runner._copy_task_artifact(task_id, Path(target_log_path), "target.log")
-        if target_run.returncode != 0:
-            err_msg = (target_run.stderr or target_run.stdout or f"exit code {target_run.returncode}").strip()
-            raise RuntimeError(f"Target tool '{args.target}' failed: {err_msg}")
-        target_text = f"{target_run.stdout or ''}\n{target_run.stderr or ''}"
-        if re.search(r"soft-denying|auto-denied|command permission", target_text, re.IGNORECASE):
-            raise RuntimeError(f"Target tool '{args.target}' denied a command permission: {target_text.strip()}")
+        while True:
+            attempts += 1
+            status_data["target_attempts"] = attempts
+            status_data["provider_error"] = None
+            provider_error = None
+            attempt_timeout = _attempt_timeout(args.timeout, deadline, time.time())
+            target_run, target_log_path = runner._run_target_with_spinner(
+                target_command, prompt=augmented_prompt,
+                task_id=task_id, labels=trace_labels,
+                timeout=attempt_timeout, daemon_mode=args.daemon,
+            )
+            status_data["target_log_path"] = str(Path(target_log_path).resolve()) if target_log_path else None
+            if target_log_path:
+                runner._copy_task_artifact(task_id, Path(target_log_path), "target.log")
+            target_text = f"{target_run.stdout or ''}\n{target_run.stderr or ''}"
+            failure = _provider_failure(target_text)
+            result_exists = output_file.exists()
+            if failure is not None and not result_exists:
+                # The target may have written the image into its own session directory
+                # instead of the requested path; re-running it would produce a second result.
+                result_exists = _matching_target_image(args.target, target_start_time, task_id) is not None
+                if not result_exists:
+                    provider_error = failure[0]
+                    status_data["provider_error"] = provider_error
+            retry_delay = _retry_delay(failure, attempts, deadline, result_exists)
+
+            if target_run.returncode != 0:
+                if retry_delay is None:
+                    err_msg = (target_run.stderr or target_run.stdout or f"exit code {target_run.returncode}").strip()
+                    raise RuntimeError(f"Target tool '{args.target}' failed: {err_msg}")
+            else:
+                if re.search(r"soft-denying|auto-denied|command permission", target_text, re.IGNORECASE):
+                    raise RuntimeError(f"Target tool '{args.target}' denied a command permission: {target_text.strip()}")
+                if retry_delay is None:
+                    break
+
+            runner._print_note(
+                f"{args.target} reported a transient provider error; retrying in "
+                f"{int(retry_delay)}s (attempt {attempts + 1} of {len(_TARGET_RETRY_DELAYS_SECONDS) + 1}).",
+                stderr=args.json_status,
+            )
+            time.sleep(retry_delay)
     except Exception as e:
         status_data["error"] = str(e)
         runner._mark_host_task_failed(subprocess, args, task_id, str(e))
@@ -456,9 +626,6 @@ def _run_workflow_iteration(
         return 1
 
     # 4. METADATA VALIDATION STAGE
-    output_file = Path(output_path)
-    if not output_file.is_absolute():
-        output_file = project_dir / output_file
     try:
         try:
             target_manifest = runner._load_manifest(manifest_path)
@@ -477,12 +644,25 @@ def _run_workflow_iteration(
             manifest=manifest, status_data=status_data,
             notes_to_stderr=args.json_status,
             strict_recovery=args.strict_recovery,
+            provider_error=provider_error,
+            attempts=attempts,
         )
-        if status_data.get("recovered_from"):
-            manifest_path.write_text(
-                json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
-                encoding="utf-8",
-            )
+        # Persist the merged manifest: the target may have rewritten the file with
+        # metadata keys only, and the technical keys must survive either way.
+        manifest_path.write_text(
+            json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+    except TargetProviderError as e:
+        status_data["stage"] = "target run"
+        status_data["error"] = str(e)
+        runner._mark_host_task_failed(subprocess, args, task_id, str(e))
+        if args.debug:
+            import traceback
+            traceback.print_exc()
+        else:
+            sys.stderr.write(f"Provider error: {e}\n")
+        return 1
     except Exception as e:
         status_data["error"] = str(e)
         runner._mark_host_task_failed(subprocess, args, task_id, str(e))
