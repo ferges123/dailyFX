@@ -16,6 +16,10 @@
 - `make backend-test` runs `python3 -m pytest`.
 - `make backend-lint` runs `ruff check .` in the backend directory.
 - `make backend-format` runs `ruff format .` in the backend directory.
+- `make deploy` (or `./scripts/deploy.sh`) redeploys the stack. It runs the read-only
+  `./dailyfx-agent --preflight-deploy` guard first and again directly before the restart (a run can
+  start during the build) and refuses to restart api/web while a host CLI, daemon, or queued
+  `--repeat` run is still in flight. `make deploy-check` runs only that guard.
 
 ## Coding Style & Naming Conventions
 - Follow existing TypeScript/React patterns in `frontend/src/`. Use `PascalCase` for components and descriptive lowercase filenames for utilities.

@@ -200,6 +200,22 @@ make backend-test
 
 `backend-test` runs `python3 -m pytest` inside `backend/`.
 
+### Deploying an update
+
+Use the guarded wrapper instead of a bare `docker compose up -d`, so a restart cannot interrupt a
+host-driven generation whose task row the scheduler does not count:
+
+```bash
+make deploy            # ./scripts/deploy.sh: preflight -> build -> preflight -> up -d -> health wait
+make deploy-check      # preflight only, no build and no restart
+```
+
+`scripts/deploy.sh` exits `3` when a run is in flight and `4` when the check could not be completed.
+The check runs again after the build and directly before the restart, because a host run can start
+while images build; a block at that point leaves the built images in place and restarts nothing. See
+[docs/dailyfx-agent.md](docs/dailyfx-agent.md) for the `--preflight-deploy` sources and
+[docs/self-hosting.md](docs/self-hosting.md) for the update flow.
+
 ---
 
 ## Configuration

@@ -23,6 +23,13 @@ from dailyfx_agent.daemon import (
     _show_single_status,
     _stop_single_daemon,
 )
+from dailyfx_agent.deploy_guard import (
+    EXIT_BLOCKED_ACTIVE,
+    EXIT_BLOCKED_CONTROL,
+    EXIT_CLEAR,
+    handle_preflight_deploy,
+    run_deploy_preflight,
+)
 from dailyfx_agent.doctor import (
     _handle_clean_manifests,
     _handle_doctor,
@@ -136,6 +143,11 @@ __all__ = [
     "_handle_stop",
     "_handle_clean_manifests",
     "_handle_doctor",
+    "EXIT_CLEAR",
+    "EXIT_BLOCKED_ACTIVE",
+    "EXIT_BLOCKED_CONTROL",
+    "run_deploy_preflight",
+    "handle_preflight_deploy",
     "_build_parser",
     "_parse_args",
     "_validate_command_templates",

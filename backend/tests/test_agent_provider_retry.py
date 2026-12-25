@@ -17,6 +17,7 @@ if str(ROOT) not in sys.path:
 
 import dailyfx_agent  # noqa: E402
 from dailyfx_agent.config import (  # noqa: E402
+    _DEFAULT_TARGET_TIMEOUT_SECONDS,
     _TARGET_RETRY_DELAYS_SECONDS,
     _TARGET_RETRY_MIN_REMAINING_SECONDS,
 )
@@ -178,16 +179,37 @@ def test_provider_failure_redacts_secrets_and_truncates():
 def test_retry_delay_is_bounded_increasing_and_skips_permanent_errors():
     transient = ("HTTP 503 no capacity available", False)
     deadline = time.time() + 10_000
-    assert len(_TARGET_RETRY_DELAYS_SECONDS) >= 2
+    assert _TARGET_RETRY_DELAYS_SECONDS == (30.0, 90.0, 180.0)
     assert list(_TARGET_RETRY_DELAYS_SECONDS) == sorted(set(_TARGET_RETRY_DELAYS_SECONDS))
-    assert _retry_delay(transient, 1, deadline, result_exists=False) == _TARGET_RETRY_DELAYS_SECONDS[0]
-    assert _retry_delay(transient, 2, deadline, result_exists=False) == _TARGET_RETRY_DELAYS_SECONDS[1]
-    assert _retry_delay(transient, 3, deadline, result_exists=False) is None
+    assert _retry_delay(transient, 1, deadline, result_exists=False) == 30.0
+    assert _retry_delay(transient, 2, deadline, result_exists=False) == 90.0
+    assert _retry_delay(transient, 3, deadline, result_exists=False) == 180.0
+    assert _retry_delay(transient, 4, deadline, result_exists=False) is None
     assert _retry_delay(transient, 1, deadline, result_exists=True) is None
     assert _retry_delay(("HTTP 401 unauthorized", True), 1, deadline, result_exists=False) is None
     assert _retry_delay(None, 1, deadline, result_exists=False) is None
     tight_deadline = time.time() + _TARGET_RETRY_MIN_REMAINING_SECONDS - 1
     assert _retry_delay(transient, 1, tight_deadline, result_exists=False) is None
+
+
+def test_default_timeout_budget_fits_the_whole_retry_ladder():
+    """Four agy attempts plus 300 s of waiting must fit the shipped --timeout default."""
+    attempts = len(_TARGET_RETRY_DELAYS_SECONDS) + 1
+    assert _DEFAULT_TARGET_TIMEOUT_SECONDS == 600
+    assert _TARGET_RETRY_MIN_REMAINING_SECONDS <= 60
+    # Every retry decision needs the delay plus this much remaining run time, so the shortest
+    # ladder that can still be fully used is: sum(delays) + attempts * min_remaining.
+    assert sum(_TARGET_RETRY_DELAYS_SECONDS) + attempts * _TARGET_RETRY_MIN_REMAINING_SECONDS <= (
+        _DEFAULT_TARGET_TIMEOUT_SECONDS
+    )
+    # Observed agy attempts ran ~51-68 s (task cli-s7-7e84004b), so the ladder is usable in practice.
+    assert _DEFAULT_TARGET_TIMEOUT_SECONDS - sum(_TARGET_RETRY_DELAYS_SECONDS) >= attempts * 70
+
+
+def test_retry_ladder_spans_the_capacity_outage_length_that_defeated_the_old_policy():
+    """The 0.25.0 run failed inside 105 s of waiting; a provider outage cleared after ~5 min."""
+    assert sum(_TARGET_RETRY_DELAYS_SECONDS) >= 240
+    assert max(_TARGET_RETRY_DELAYS_SECONDS) >= 180
 
 
 def test_reset_iteration_status_clears_previous_task_result():

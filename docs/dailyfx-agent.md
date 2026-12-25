@@ -63,7 +63,7 @@ Execute the agent from the project root:
 | `-v, --verbose` | `flag` | `False` | Print the loaded manifest payload before calling the target. |
 | `--agy-command-template` | `str` | `"--print {prompt}"` | Command template for `agy`. Supports `{image_path}`, `{output_path}`, `{manifest_path}`, and `{prompt}`. |
 | `--codex-command-template`| `str` | `"exec --image {image_path} -"`| Command template for `codex`. Supports `{image_path}`, `{output_path}`, and `{manifest_path}`. |
-| `--timeout` | `int` | `600` | Timeout in seconds for the target tool execution. |
+| `--timeout` | `int` | `600` | Timeout in seconds for the target tool execution. The transient-provider retry ladder fits inside this budget. |
 | `-x, --repeat` | `int` | `1` | Number of times to repeat the execution task. |
 | `--strict-recovery/--no-strict-recovery` | `bool` | `True` | Require a recovered image to match the task ID; disable only for legacy fallback behavior. |
 | `-d, --daemon` | `flag` | `False` | Run in background (detached daemon mode). Writes PID and exits immediately. |
@@ -71,6 +71,7 @@ Execute the agent from the project root:
 | `--status` | `flag` | `False` | Check the status of the daemon process. |
 | `--stop` | `flag` | `False` | Stop the running daemon process. |
 | `--doctor` | `flag` | `False` | Run environment diagnostics and verify dailyfx-agent setup. |
+| `--preflight-deploy` | `flag` | `False` | Read-only check for in-flight work before a redeploy. Exit `0` clears the restart, `3` blocks an active run, `4` blocks on a control error. |
 | `--debug` | `flag` | `False` | Enable print of detailed error backtraces and context information. |
 | `--json-status` | `flag` | `False` | Output execution diagnostics and status formatted as JSON on exit. |
 
@@ -193,6 +194,57 @@ For background execution, specify the `-d` or `--daemon` flag.
 You can manage the running daemon process using these flags:
 - `--status`: Reads the PID and JSON metadata file to check if the daemon process is running. Prints process information (running, stopped due to missing file, or stopped with stale files) along with metadata details.
 - `--stop`: Reads the PID, terminates the daemon process (using SIGTERM, followed by SIGKILL if it does not exit within 2 seconds), and cleans up the PID and metadata files.
+
+## Transient Provider Retries
+Image providers occasionally answer `HTTP 503` / `No capacity available` for a few minutes while they
+shed load. `agy` reports that inside its transcript and still exits `0`, so the agent classifies the
+transcript instead of the exit code:
+
+- Transient (`503`, no capacity, overloaded, `try again later`): up to **4 target attempts** with waits of
+  **30 s, 90 s, 180 s** (`_TARGET_RETRY_DELAYS_SECONDS`) before the run is marked failed.
+- Permanent (`401`/`403`, invalid key, quota or billing, unknown model, content block): **1 attempt**, no waiting.
+- A retry is skipped when the target already produced an image for this `task_id`, so a partially
+  reported success is never generated twice or recovered from a foreign task.
+- A retry is also skipped when the remaining `--timeout` budget cannot hold the delay plus
+  `60 s` of run time, so a batch cannot overrun its deadline. The default `600 s` budget covers all
+  four attempts plus the full `300 s` of waiting.
+
+## Deployment Preflight (`--preflight-deploy`)
+Redeploying restarts the api container, and its startup recovery marks every `running` task as
+failed. The scheduler's `active_tasks_count` does not cover runs driven from the host, so it reads
+`0` while a `dailyfx-agent` generation is mid-flight. This check closes that gap before a restart:
+
+```bash
+./dailyfx-agent --preflight-deploy            # human-readable verdict
+./dailyfx-agent --preflight-deploy --json-status
+make deploy-check                            # same check through scripts/deploy.sh
+```
+
+| Exit | Meaning |
+|---|---|
+| `0` | idle — a restart interrupts nothing |
+| `3` | blocked — active host CLI, queue, daemon, or fresh backend row found |
+| `4` | blocked — the check could not be completed (unreadable `data/`, no `/proc`, api query failed, api container stopped) |
+
+Sources consulted, all read-only:
+- `data/locks/dailyfx-s*.lock` (run locks, validated against live PIDs),
+- `data/agent-queues/<target>/` (`owner.json`, `pending/`, `running/` including remaining `--repeat` runs),
+- `data/dailyfx-agent-<target>.pid` plus its JSON metadata,
+- the process table, for agent runs that left no record behind,
+- `generation_tasks` / `generation_history`, queried with a `SELECT` inside the api container so the
+  database URL never reaches the host. `docker compose ps -a` decides which api state it is looking
+  at: a running container is queried, a container that exists but is stopped is a control error (the
+  deploy would start it and its recovery owns the rows the guard could not read), and a project with
+  no api container is reported as skipped, with the verdict resting on the host sources.
+
+Records whose PID is gone are reported as **stale** and do not block, so a crashed run cannot hold
+deployments hostage; a fresh backend row without a live host process is reported as an orphan guard
+and still blocks, because restarting would mark it failed. No secrets, prompts, or process arguments
+appear in the report. The wrapper `./scripts/deploy.sh` (also `make deploy`) runs this preflight
+before building anything and repeats it directly before the restart, because a host run can start
+while the images build; it refuses to proceed on exit `3` or `4` unless given `--force`, and its
+message states whether an image was already built. See [Self-Hosting](self-hosting.md) for the update
+flow.
 
 ## Versioning
 

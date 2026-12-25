@@ -75,17 +75,29 @@ The frontend nginx container proxies `/api/*` to the backend, so the browser tal
 
 ## Updating
 - Pull the latest changes from GitHub
-- Rebuild and restart the stack:
+- Redeploy through the guarded wrapper, which refuses to restart the stack while a generation is in flight:
 
 ```bash
-docker compose up --build -d
+./scripts/deploy.sh
 ```
 
-If you want to rebuild only specific services:
+or `make deploy`. The wrapper runs `./dailyfx-agent --preflight-deploy` first (read-only: `data/`
+runtime records, `/proc`, and a `SELECT` against the backend tables inside the api container), then
+builds, restarts, and waits for api health. A run can start while the images build, so the same check
+is repeated directly before the restart. Exit `3` means a host CLI, daemon, or queued run is active;
+exit `4` means the check could not be completed — including an api container that exists but is
+stopped, whose backend tables the guard cannot read. A block before the build leaves nothing built,
+a block after it leaves the images built, and in both cases no container is restarted.
+
+Options: `--preflight-only` (check without deploying), `--no-build` (restart current images),
+`--services "api web"`, `--force` (deploy anyway — an in-flight run will be marked failed).
+
+A bare `docker compose up --build -d` still works but skips that guard. The api container marks every
+`running` task as failed during startup recovery, so only use it when the preflight reports no work:
 
 ```bash
-docker compose build api web
-docker compose up -d api web
+./dailyfx-agent --preflight-deploy   # must exit 0
+docker compose up --build -d
 ```
 
 ## Backups

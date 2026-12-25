@@ -1,4 +1,4 @@
-.PHONY: backend-install backend-test backend-lint backend-format agent
+.PHONY: backend-install backend-test backend-lint backend-format agent deploy deploy-check
 
 backend-install:
 	cd backend && if [ -d ".venv" ]; then .venv/bin/pip install -e ".[test,lint]"; else python3 -m pip install -e ".[test,lint]"; fi
@@ -14,3 +14,11 @@ backend-format:
 
 agent:
 	./dailyfx-agent --schedule-id $(SCHEDULE_ID) --target $(TARGET)
+
+# Guarded redeploy: refuses to restart the stack while a host CLI or queued run is in flight.
+# Extra flags: make deploy ARGS="--no-build"
+deploy:
+	./scripts/deploy.sh $(ARGS)
+
+deploy-check:
+	./scripts/deploy.sh --preflight-only

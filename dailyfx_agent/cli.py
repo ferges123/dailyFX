@@ -5,6 +5,8 @@ import re
 import shlex
 import sys
 
+from dailyfx_agent.config import _DEFAULT_TARGET_TIMEOUT_SECONDS
+
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
@@ -94,8 +96,11 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--timeout",
         type=_timeout_value,
-        default=600,
-        help="Timeout in seconds for the host tool execution (default: 600)",
+        default=_DEFAULT_TARGET_TIMEOUT_SECONDS,
+        help=(
+            "Timeout in seconds for the host tool execution "
+            f"(default: {_DEFAULT_TARGET_TIMEOUT_SECONDS})"
+        ),
     )
     parser.add_argument(
         "-x",
@@ -129,6 +134,14 @@ def _build_parser() -> argparse.ArgumentParser:
         "--doctor",
         action="store_true",
         help="Run environment diagnostics and verify dailyfx-agent setup",
+    )
+    parser.add_argument(
+        "--preflight-deploy",
+        action="store_true",
+        help=(
+            "Read-only check for in-flight host CLI or queue work before a redeploy. "
+            "Exit 0 clears the restart, 3 blocks an active run, 4 blocks on a control error."
+        ),
     )
     parser.add_argument(
         "--clean-manifests",

@@ -19,6 +19,7 @@ from dailyfx_agent.config import (
     _TARGET_RETRY_DELAYS_SECONDS,
     _TARGET_RETRY_MIN_REMAINING_SECONDS,
 )
+from dailyfx_agent.deploy_guard import handle_preflight_deploy
 
 
 class TargetProviderError(RuntimeError):
@@ -311,6 +312,9 @@ def _handle_command_mode(args: argparse.Namespace) -> int | None:
 
     if args.clean_manifests:
         return runner._handle_clean_manifests()
+
+    if getattr(args, "preflight_deploy", False):
+        return handle_preflight_deploy(args)
 
     if args.doctor:
         return runner._handle_doctor(args)
