@@ -454,6 +454,8 @@ Rate limit: `5/minute`.
 
 Validates the submitted effect configuration against its schema and applies the creative filter to a locally uploaded image (`file`). Generates a temporary rendering session under the `data/temp/studio` workspace, commits a pending review entry into the database history, and returns the newly generated `task_id` along with image URLs.
 
+Optional form fields `generation_provider` and `generation_model` pin the image generation provider/model for this single preview. Omitting them (or sending `""`, `auto`, `none`) keeps the automatic resolution from schedules and configured API keys. `POST /api/studio/preview/immich` accepts the same two fields in its JSON body. Unsupported pairs are rejected with `422` and an actionable list of allowed values; the choice is request-scoped and never written to the settings row. The response echoes the provider/model that actually rendered (`generation_provider`/`generation_model`, `null` for local effects).
+
 ---
 
 ## Metrics

@@ -26,6 +26,12 @@ from app.services.immich import build_immich_client, get_or_create_settings
 from app.services.local_ai import LocalAIConfigurationError
 from app.services.studio.execution import run_module as run_module_off_loop
 from app.services.studio.local_asset import StudioLocalAssetClient, build_studio_asset
+from app.services.studio.provider_selection import (
+    StudioGenerationSelection,
+    StudioProviderSelectionError,
+    apply_generation_selection,
+    resolve_generation_selection,
+)
 from app.services.studio.validation import (
     create_studio_session_dir,
     read_studio_upload,
@@ -142,6 +148,16 @@ class StudioImmichPreviewRequest(BaseModel):
     config: dict = Field(default_factory=dict)
     ai_vision_enabled: bool = False
     prompt_enrichment_enabled: bool = False
+    generation_provider: str | None = None
+    generation_model: str | None = None
+
+
+def _resolve_generation_selection(provider: str | None, model: str | None) -> StudioGenerationSelection:
+    """Turn optional per-preview fields into a validated selection (422 when unusable)."""
+    try:
+        return resolve_generation_selection(provider, model)
+    except StudioProviderSelectionError as exc:
+        raise HTTPException(status_code=422, detail=_studio_error_detail(str(exc))) from exc
 
 
 def _studio_error_detail(message: str) -> str:
@@ -189,6 +205,7 @@ async def _execute_studio_preview(
     asset_summary: Any,
     client: Any,
     source_asset_ids: list[str],
+    generation_selection: StudioGenerationSelection,
 ) -> dict:
     settings = get_or_create_settings(db)
 
@@ -202,6 +219,9 @@ async def _execute_studio_preview(
         prov, model = _resolve_ai_provider_for_studio(settings, db, "image")
         settings.ai_image_provider = prov
         settings.ai_image_model = model
+
+    # An explicit per-preview choice wins over the automatic resolution.
+    apply_generation_selection(settings, generation_selection)
 
     module = _get_supported_module(effect_id)
     from app.services.generation.config_validation import validate_module_config
@@ -273,6 +293,9 @@ async def _execute_studio_preview(
 
     record_history_snapshot(db, row)
 
+    # Local effects report provider "local"; only a real image provider is a generation choice.
+    used_provider = result.provider if result.provider and result.provider != "local" else None
+
     return {
         "task_id": task_id,
         "history_url": f"/history/{task_id}",
@@ -280,6 +303,8 @@ async def _execute_studio_preview(
         "module_name": effect_id,
         "title": row.title,
         "summary": row.summary,
+        "generation_provider": used_provider,
+        "generation_model": (result.model or None) if used_provider else None,
     }
 
 
@@ -291,11 +316,14 @@ async def create_studio_preview(
     config: str = Form("{}"),
     ai_vision_enabled: str | None = Form(None),
     prompt_enrichment_enabled: str | None = Form(None),
+    generation_provider: str | None = Form(None),
+    generation_model: str | None = Form(None),
     db: Session = Depends(get_db),
     _: None = Depends(require_auth),
     request: Request = None,
 ):
     parsed_config = _parse_config(config)
+    selection = _resolve_generation_selection(generation_provider, generation_model)
     ai_vision = _parse_bool_form(ai_vision_enabled)
     prompt_enrichment = _parse_bool_form(prompt_enrichment_enabled)
 
@@ -336,6 +364,7 @@ async def create_studio_preview(
             client=local_client,
             # A local upload has no Immich asset, so nothing downstream may resolve it.
             source_asset_ids=[],
+            generation_selection=selection,
         )
     finally:
         remove_studio_session_dir(temp_root=temp_root, session_dir=session_dir)
@@ -349,6 +378,7 @@ async def create_studio_preview_from_immich(
     _: None = Depends(require_auth),
     request: Request = None,
 ):
+    selection = _resolve_generation_selection(payload.generation_provider, payload.generation_model)
     settings = get_or_create_settings(db)
 
     with handle_immich_errors():
@@ -378,6 +408,7 @@ async def create_studio_preview_from_immich(
         asset_summary=asset_summary,
         client=client,
         source_asset_ids=[payload.asset_id],
+        generation_selection=selection,
     )
 
 

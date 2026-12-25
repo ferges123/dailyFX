@@ -96,6 +96,11 @@ export function ProviderModelField({
   freeTextProviders = [],
   providerHelp,
   modelPlaceholder,
+  noneLabel = 'None',
+  noneModelPlaceholder = 'Enable a provider first',
+  note,
+  disabled = false,
+  allowCustom = true,
   className = '',
 }: {
   label: string;
@@ -108,6 +113,11 @@ export function ProviderModelField({
   freeTextProviders?: string[];
   providerHelp?: string;
   modelPlaceholder?: string;
+  noneLabel?: string;
+  noneModelPlaceholder?: string;
+  note?: string;
+  disabled?: boolean;
+  allowCustom?: boolean;
   className?: string;
 }) {
   const [isCustomMode, setIsCustomMode] = useState(false);
@@ -119,26 +129,45 @@ export function ProviderModelField({
       return;
     }
     // If the model is set but not listed, default to custom input mode
-    if (model && !isOptionListed && !freeTextProviders.includes(provider)) {
+    if (
+      allowCustom &&
+      model &&
+      !isOptionListed &&
+      !freeTextProviders.includes(provider)
+    ) {
       setIsCustomMode(true);
     } else if (isOptionListed) {
       setIsCustomMode(false);
     }
-  }, [model, modelOptions, provider, freeTextProviders, isOptionListed]);
+  }, [
+    allowCustom,
+    model,
+    modelOptions,
+    provider,
+    freeTextProviders,
+    isOptionListed,
+  ]);
 
   const shouldUseFreeText =
     provider !== 'none' &&
     (freeTextProviders.includes(provider) || isCustomMode);
-  const modelDisabled = provider === 'none';
+  const modelDisabled = disabled || provider === 'none';
 
-  const selectOptions = [
-    ...modelOptions,
-    { label: 'Custom model...', value: '__custom__' },
-  ];
+  const selectOptions = allowCustom
+    ? [...modelOptions, { label: 'Custom model...', value: '__custom__' }]
+    : modelOptions;
+  // Without a custom path the select can only show a listed model, so show the first one.
+  const selectedModelValue = isOptionListed
+    ? model
+    : allowCustom
+      ? '__custom__'
+      : (modelOptions[0]?.value ?? '');
 
   return (
     <div
-      className={`grid gap-2.5 md:gap-3 rounded-xl md:rounded-2xl border border-stone-200/80 bg-white/85 p-3 md:p-4 shadow-[0_8px_24px_rgba(36,29,16,0.04)] backdrop-blur-md ${className}`}
+      className={`grid gap-2.5 md:gap-3 rounded-xl md:rounded-2xl border border-stone-200/80 bg-white/85 p-3 md:p-4 shadow-[0_8px_24px_rgba(36,29,16,0.04)] backdrop-blur-md ${
+        disabled ? 'opacity-60' : ''
+      } ${className}`}
     >
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-1.5">
@@ -155,31 +184,35 @@ export function ProviderModelField({
             </span>
           ) : null}
         </div>
-        {provider !== 'none' && !freeTextProviders.includes(provider) && (
-          <button
-            type="button"
-            onClick={() => {
-              setIsCustomMode(!isCustomMode);
-              if (isCustomMode) {
-                // Switch back: choose first option if available
-                onModelChange(modelOptions[0]?.value ?? '');
-              } else {
-                onModelChange('');
-              }
-            }}
-            className="text-[10px] text-stone-500 hover:text-emerald-700 font-medium underline"
-          >
-            {isCustomMode ? 'Choose from list' : 'Use custom model ID'}
-          </button>
-        )}
+        {!disabled &&
+          allowCustom &&
+          provider !== 'none' &&
+          !freeTextProviders.includes(provider) && (
+            <button
+              type="button"
+              onClick={() => {
+                setIsCustomMode(!isCustomMode);
+                if (isCustomMode) {
+                  // Switch back: choose first option if available
+                  onModelChange(modelOptions[0]?.value ?? '');
+                } else {
+                  onModelChange('');
+                }
+              }}
+              className="text-[10px] text-stone-500 hover:text-emerald-700 font-medium underline"
+            >
+              {isCustomMode ? 'Choose from list' : 'Use custom model ID'}
+            </button>
+          )}
       </div>
       <div className="grid gap-3 sm:grid-cols-2">
         <SelectField
           label="Provider"
           value={provider}
+          disabled={disabled}
           onChange={(e) => onProviderChange(e.target.value)}
         >
-          <option value="none">None</option>
+          <option value="none">{noneLabel}</option>
           {providerOptions.map((opt) => (
             <option key={opt.value} value={opt.value}>
               {opt.label}
@@ -191,13 +224,14 @@ export function ProviderModelField({
             label="Model"
             value=""
             disabled
-            placeholder="Enable a provider first"
+            placeholder={noneModelPlaceholder}
             optional
           />
         ) : shouldUseFreeText ? (
           <Field
             label="Model"
             value={model}
+            disabled={modelDisabled}
             onChange={(e) => onModelChange(e.target.value)}
             placeholder={modelPlaceholder}
             optional
@@ -205,7 +239,7 @@ export function ProviderModelField({
         ) : (
           <SelectField
             label="Model"
-            value={isOptionListed ? model : '__custom__'}
+            value={selectedModelValue}
             onChange={(e) => {
               const val = e.target.value;
               if (val === '__custom__') {
@@ -225,6 +259,7 @@ export function ProviderModelField({
           </SelectField>
         )}
       </div>
+      {note ? <p className="text-xs leading-5 text-stone-500">{note}</p> : null}
     </div>
   );
 }

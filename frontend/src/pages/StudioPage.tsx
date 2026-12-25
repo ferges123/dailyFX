@@ -25,6 +25,15 @@ import { SecureImage } from '../components/SecureImage';
 import { LightboxModal } from './History/LightboxModal';
 import { getAIEffectGroupOrder } from './AIEffects/AIEffectCard';
 import { ImmichAssetBrowserModal } from './Studio/ImmichAssetBrowserModal';
+import {
+  autoStudioGenerationChoice,
+  StudioModelPicker,
+  type StudioGenerationChoice,
+} from './Studio/StudioModelPicker';
+import {
+  buildStudioGenerationOverride,
+  isAiStudioEffect,
+} from './Studio/studioModelSelection';
 import { useSelectedExif } from '../hooks/useSelectedExif';
 
 type StudioSource =
@@ -41,6 +50,8 @@ export function StudioPage() {
   >({});
   const [aiVisionEnabled, setAiVisionEnabled] = useState(false);
   const [promptEnrichmentEnabled, setPromptEnrichmentEnabled] = useState(false);
+  const [generationChoice, setGenerationChoice] =
+    useState<StudioGenerationChoice>(autoStudioGenerationChoice);
   const [preview, setPreview] = useState<StudioPreviewResponse | null>(null);
   const [isLightboxOpen, setIsLightboxOpen] = useState(false);
 
@@ -174,27 +185,35 @@ export function StudioPage() {
   const activeEffectId = selectedEffect || activeModule?.name || '';
   const activeConfig =
     configByEffect[activeEffectId] ?? activeModule?.default_config ?? {};
-  const activeEffectIsAi = activeEffectId.startsWith('ai_');
+  const activeEffectIsAi = isAiStudioEffect(activeEffectId);
 
   const previewMutation = useMutation({
     mutationFn: () => {
       if (!source || !activeEffectId) {
         throw new Error('Choose an image and effect first');
       }
+      const options = {
+        aiVisionEnabled,
+        promptEnrichmentEnabled,
+        ...buildStudioGenerationOverride({
+          effectId: activeEffectId,
+          provider: generationChoice.provider,
+          model: generationChoice.model,
+        }),
+      };
       if (source.type === 'local') {
-        return createStudioPreview(source.file, activeEffectId, activeConfig, {
-          aiVisionEnabled,
-          promptEnrichmentEnabled,
-        });
+        return createStudioPreview(
+          source.file,
+          activeEffectId,
+          activeConfig,
+          options,
+        );
       } else {
         return createStudioPreviewFromImmich(
           source.asset.id,
           activeEffectId,
           activeConfig,
-          {
-            aiVisionEnabled,
-            promptEnrichmentEnabled,
-          },
+          options,
         );
       }
     },
@@ -340,6 +359,12 @@ export function StudioPage() {
             />
           )}
 
+          <StudioModelPicker
+            effectId={activeEffectId}
+            value={generationChoice}
+            onChange={setGenerationChoice}
+          />
+
           <div className="grid gap-2 rounded-xl border border-stone-200 bg-white/70 p-3">
             <label className="flex items-center justify-between gap-3 text-sm font-semibold text-stone-700">
               <span>AI Vision metadata</span>
@@ -400,6 +425,18 @@ export function StudioPage() {
       <SectionCard title="Preview">
         {preview ? (
           <div className="flex flex-col gap-3 flex-1">
+            <div
+              className="text-xs text-stone-500"
+              data-testid="studio-render-source"
+            >
+              {preview.generation_provider
+                ? `Rendered with ${preview.generation_provider}${
+                    preview.generation_model
+                      ? ` · ${preview.generation_model}`
+                      : ''
+                  }`
+                : 'Rendered locally'}
+            </div>
             <div className="flex-1 flex items-center justify-center">
               <SecureImage
                 src={preview.image_url}

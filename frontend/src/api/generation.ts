@@ -36,7 +36,24 @@ export function getStudioModules() {
 type StudioPreviewOptions = {
   aiVisionEnabled?: boolean;
   promptEnrichmentEnabled?: boolean;
+  generationProvider?: string;
+  generationModel?: string;
 };
+
+const STUDIO_AUTO_PROVIDERS = new Set(['', 'auto', 'none']);
+
+function studioGenerationFields(
+  options: StudioPreviewOptions,
+): Record<string, string> {
+  const provider = options.generationProvider?.trim() ?? '';
+  if (STUDIO_AUTO_PROVIDERS.has(provider)) {
+    return {};
+  }
+  const model = options.generationModel?.trim() ?? '';
+  return model
+    ? { generation_provider: provider, generation_model: model }
+    : { generation_provider: provider };
+}
 
 async function requestStudioPreview(
   path: string,
@@ -90,6 +107,9 @@ export async function createStudioPreview(
     'prompt_enrichment_enabled',
     options.promptEnrichmentEnabled ? 'true' : 'false',
   );
+  for (const [key, value] of Object.entries(studioGenerationFields(options))) {
+    formData.append(key, value);
+  }
 
   return requestStudioPreview('/api/studio/preview', formData);
 }
@@ -108,6 +128,7 @@ export async function createStudioPreviewFromImmich(
       config,
       ai_vision_enabled: options.aiVisionEnabled ?? false,
       prompt_enrichment_enabled: options.promptEnrichmentEnabled ?? false,
+      ...studioGenerationFields(options),
     }),
     { 'Content-Type': 'application/json' },
   );

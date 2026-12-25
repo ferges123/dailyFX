@@ -34,6 +34,10 @@ PROVIDER_IMAGE_FORMATS = {
 }
 MAX_REMOTE_IMAGE_BYTES = 25 * 1024 * 1024
 
+# Single source of truth for "which providers can render an image at all": every entry needs an
+# encode format above and a call branch in generate_image.
+SUPPORTED_IMAGE_PROVIDERS = tuple(sorted(PROVIDER_IMAGE_FORMATS))
+
 
 @dataclass(frozen=True)
 class AIImageResult:
@@ -171,17 +175,25 @@ def _decrypt_provider_key(settings: SettingsModel, provider: str) -> str | None:
 
 def _resolve_provider(settings: SettingsModel) -> str:
     provider = (settings.ai_image_provider or "").strip().lower()
-    if provider in {"openai", "gemini", "openrouter", "byteplus", "local"}:
+    if provider in SUPPORTED_IMAGE_PROVIDERS:
         return provider
     raise AIImageError("Default AI provider is not configured")
 
 
+# Providers that accept only a fixed set of image models: (fallback model, allowed models).
+# Free-form providers (openrouter, byteplus, local) are absent and take any model id.
+IMAGE_MODEL_CATALOGS = {
+    "openai": (OPENAI_IMAGE_MODEL, OPENAI_IMAGE_MODELS),
+    "gemini": (GEMINI_IMAGE_MODEL, GEMINI_IMAGE_MODELS),
+}
+
+
 def _resolve_model(settings: SettingsModel, provider: str) -> str:
     requested = (settings.ai_image_model or "").strip()
-    if provider == "openai":
-        return requested if requested in OPENAI_IMAGE_MODELS else OPENAI_IMAGE_MODEL
-    if provider == "gemini":
-        return requested if requested in GEMINI_IMAGE_MODELS else GEMINI_IMAGE_MODEL
+    catalog = IMAGE_MODEL_CATALOGS.get(provider)
+    if catalog is not None:
+        default_model, allowed_models = catalog
+        return requested if requested in allowed_models else default_model
     if provider == "openrouter":
         return requested or "black-forest-labs/flux-1-schnell"
     if provider == "byteplus":

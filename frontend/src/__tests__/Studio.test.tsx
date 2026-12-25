@@ -147,7 +147,7 @@ describe('StudioPage', () => {
 
   it('renders dropdown options grouped by display category', async () => {
     renderStudio();
-    const dropdown = await screen.findByRole('combobox');
+    const dropdown = await screen.findByRole('combobox', { name: /effect/i });
     await screen.findByText('Pencil Sketch');
     expect(
       dropdown.querySelector('optgroup[label="Artistic"]'),

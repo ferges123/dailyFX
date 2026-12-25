@@ -141,6 +141,8 @@ export type StudioPreviewResponse = {
   module_name: string;
   title: string;
   summary: string;
+  generation_provider?: string | null;
+  generation_model?: string | null;
 };
 
 export type GenerationExampleInfo = {
