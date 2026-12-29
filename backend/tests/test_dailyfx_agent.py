@@ -685,8 +685,12 @@ def test_model_validation_matches_ids_case_insensitively():
 
 
 def test_list_codex_models_renders_table(monkeypatch, capsys):
+    processes = []
+
     class FakePopen:
         def __init__(self, *args, **kwargs):
+            assert args[0] == ["codex", "app-server"]
+            processes.append(self)
             self.stdin = StringIO()
             self.stdout = StringIO()
             self.stderr = StringIO()
@@ -729,6 +733,7 @@ def test_list_codex_models_renders_table(monkeypatch, capsys):
     output = capsys.readouterr().out
 
     assert exit_code == 0
+    assert json.loads(processes[0].stdin.getvalue())["method"] == "initialized"
     assert "ID" in output and "NAME" in output and "REASONING" in output and "DEFAULT" in output
     assert "gpt-5.5" in output
     assert "GPT-5.4 Mini" in output

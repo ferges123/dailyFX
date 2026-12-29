@@ -86,9 +86,9 @@ def _get_agy_models(timeout: int = 15) -> list[str]:
 
 class _JsonRpcReader:
     def __init__(self) -> None:
-        self._queue: queue.Queue[str] = queue.Queue()
+        self._queue: queue.Queue[str | None] = queue.Queue()
 
-    def put(self, line: str) -> None:
+    def put(self, line: str | None) -> None:
         self._queue.put(line)
 
     def read_message(self, timeout_seconds: float = 10.0) -> dict[str, object]:
@@ -102,6 +102,8 @@ class _JsonRpcReader:
                 line = q.get(timeout=remaining)
             except queue.Empty:
                 continue
+            if line is None:
+                raise RuntimeError("Codex app-server closed its output")
             if not line:
                 continue
             try:
@@ -158,7 +160,7 @@ def _mcp_request(
 def _get_codex_models(timeout: int = 15) -> list[str]:
     if is_testing():
         return ["gpt-5.5", "gemini-3.5-flash"]
-    command = ["codex", "mcp-server"]
+    command = ["codex", "app-server"]
 
     deadline = time.time() + timeout
     try:
@@ -179,6 +181,7 @@ def _get_codex_models(timeout: int = 15) -> list[str]:
         if proc.stdout is not None:
             for line in proc.stdout:
                 reader.put(line)
+        reader.put(None)
 
     thread = threading.Thread(target=_reader, daemon=True)
     thread.start()
@@ -199,7 +202,7 @@ def _get_codex_models(timeout: int = 15) -> list[str]:
         if proc.stdin is None:
             return []
         proc.stdin.write(
-            json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n"
+            json.dumps({"jsonrpc": "2.0", "method": "initialized"}) + "\n"
         )
         proc.stdin.flush()
 
@@ -227,11 +230,6 @@ def _get_codex_models(timeout: int = 15) -> list[str]:
             )
             if not cursor or time.time() >= deadline:
                 break
-
-        proc.stdin.write(
-            json.dumps({"jsonrpc": "2.0", "method": "exit"}) + "\n"
-        )
-        proc.stdin.flush()
 
         res = []
         for model in models:
@@ -322,7 +320,7 @@ def _list_codex_current_model(timeout: int = 15) -> dict[str, str] | None:
 
 
 def _list_codex_models(timeout: int = 60) -> int:
-    command = ["codex", "mcp-server"]
+    command = ["codex", "app-server"]
     deadline = time.time() + timeout
     proc = subprocess.Popen(
         command,
@@ -338,6 +336,7 @@ def _list_codex_models(timeout: int = 60) -> int:
         if proc.stdout is not None:
             for line in proc.stdout:
                 reader.put(line)
+        reader.put(None)
 
     thread = threading.Thread(target=_reader, daemon=True)
     thread.start()
@@ -358,7 +357,7 @@ def _list_codex_models(timeout: int = 60) -> int:
         if proc.stdin is None:
             raise RuntimeError("Codex MCP server stdin is unavailable")
         proc.stdin.write(
-            json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n"
+            json.dumps({"jsonrpc": "2.0", "method": "initialized"}) + "\n"
         )
         proc.stdin.flush()
 
@@ -427,7 +426,7 @@ def _list_codex_models(timeout: int = 60) -> int:
         fallback = _list_codex_current_model()
         if fallback is not None:
             print(
-                "Note: codex mcp-server did not expose model/list in this build; showing the current configured model instead."
+                "Note: codex app-server did not expose model/list in this build; showing the current configured model instead."
             )
             _print_table(
                 [fallback],
